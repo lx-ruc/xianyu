@@ -16,6 +16,7 @@ class XianyuApis:
     def __init__(self):
         self.url = 'https://h5api.m.goofish.com/h5/mtop.taobao.idlemessage.pc.login.token/1.0/'
         self.session = requests.Session()
+        self.session.verify = False
         self.session.headers.update({
             'accept': 'application/json',
             'accept-language': 'zh-CN,zh;q=0.9',
@@ -234,17 +235,33 @@ class XianyuApis:
             time.sleep(0.5)
             return self.hasLogin(retry_count + 1)
 
-    def get_token(self, device_id, retry_count=0):
-        if retry_count >= 2:  # 最多重试3次
-            logger.warning("获取token失败，尝试重新登陆")
-            # 尝试通过hasLogin重新登录
+    # 最大重试轮次（每轮含 1 次重新登录 + 重试）
+    TOKEN_MAX_ROUNDS = 3
+    # 风控后等待秒数
+    TOKEN_RISK_BACKOFF = 60
+
+    def get_token(self, device_id, retry_count=0, _round=0):
+        """获取 token，带退避和有限轮次
+
+        Args:
+            device_id: 设备 ID
+            retry_count: 单轮内重试次数（最多 2 次）
+            _round: 重新登录轮次（最多 TOKEN_MAX_ROUNDS 轮）
+        """
+        if retry_count >= 2:
+            if _round >= self.TOKEN_MAX_ROUNDS:
+                logger.error(f"已尝试 {_round} 轮重新登录均失败，Cookie 可能已失效")
+                logger.error("请在闲鱼网页版过滑块后更新 Cookie 再重启")
+                sys.exit(1)
+
+            logger.warning(f"获取 token 失败，第 {_round + 1}/{self.TOKEN_MAX_ROUNDS} 轮重新登录...")
             if self.hasLogin():
-                logger.info("重新登录成功，重新尝试获取token")
-                return self.get_token(device_id, 0)  # 重置重试次数
+                logger.info("重新登录成功，60 秒后退避后重试")
+                time.sleep(self.TOKEN_RISK_BACKOFF)
+                return self.get_token(device_id, retry_count=0, _round=_round + 1)
             else:
-                logger.error("重新登录失败，Cookie已失效")
-                logger.error("🔴 程序即将退出，请更新.env文件中的COOKIES_STR后重新启动")
-                sys.exit(1)  # 直接退出程序
+                logger.error("重新登录失败，Cookie 已失效")
+                sys.exit(1)
 
         params = {
             'jsv': '2.7.2',
@@ -284,72 +301,53 @@ class XianyuApis:
         }
         # 简单获取token，信任cookies已清理干净
         token = self.session.cookies.get('_m_h5_tk', '').split('_')[0]
-        
+
         sign = generate_sign(params['t'], token, data_val)
         params['sign'] = sign
-        
+
         try:
             response = self.session.post('https://h5api.m.goofish.com/h5/mtop.taobao.idlemessage.pc.login.token/1.0/', headers=headers, params=params, data=data)
             res_json = response.json()
-            
+
             if isinstance(res_json, dict):
                 ret_value = res_json.get('ret', [])
-                # 检查ret是否包含成功信息
-                if not any('SUCCESS::调用成功' in ret for ret in ret_value):
-                    # 检测风控/限流错误
-                    error_msg = str(ret_value)
-                    if 'RGV587_ERROR' in error_msg or '被挤爆啦' in error_msg:
-                        logger.error(f"❌ 触发风控: {ret_value}")
-                        logger.error("🔴 系统目前无法自动解决，请进入闲鱼网页版-点击消息-过滑块-复制最新的Cookie")
-                        
-                        # 获取用户输入的新Cookie
-                        print("\n" + "="*50)
-                        new_cookie_str = input("请输入新的Cookie字符串 (复制浏览器中的完整cookie，直接回车则退出程序): ").strip()
-                        print("="*50 + "\n")
-                        
-                        if new_cookie_str:
-                            try:
-                                # 解析cookie字符串并更新session
-                                from http.cookies import SimpleCookie
-                                cookie = SimpleCookie()
-                                cookie.load(new_cookie_str)
-                                
-                                # 清空旧cookie并设置新cookie
-                                self.session.cookies.clear()
-                                for key, morsel in cookie.items():
-                                    self.session.cookies.set(key, morsel.value, domain='.goofish.com')
-                                
-                                logger.success("✅ Cookie已更新，正在尝试重连...")
-                                # 同步更新到.env文件
-                                self.update_env_cookies()
-                                
-                                # 立即重试
-                                return self.get_token(device_id, 0)
-                            except Exception as e:
-                                logger.error(f"Cookie解析失败: {e}")
-                                sys.exit(1)
-                        else:
-                            logger.info("用户取消输入，程序退出")
-                            sys.exit(1)
-
-                    logger.warning(f"Token API调用失败，错误信息: {ret_value}")
-                    # 处理响应中的Set-Cookie
-                    if 'Set-Cookie' in response.headers:
-                        logger.debug("检测到Set-Cookie，更新cookie")  # 降级为DEBUG并简化
-                        self.clear_duplicate_cookies()
-                    time.sleep(0.5)
-                    return self.get_token(device_id, retry_count + 1)
-                else:
+                if any('SUCCESS::调用成功' in ret for ret in ret_value):
                     logger.info("Token获取成功")
                     return res_json
+
+                error_msg = str(ret_value)
+
+                # 检测风控/限流错误 — 立即停止，不继续递归
+                if 'RGV587_ERROR' in error_msg or '被挤爆啦' in error_msg:
+                    logger.error(f"触发风控: {ret_value}")
+                    logger.error("请在闲鱼网页版过滑块后更新 Cookie 再重启")
+                    logger.error("程序退出，避免加重风控")
+                    sys.exit(1)
+
+                # SESSION 过期 — 直接进入重新登录轮
+                if 'FAIL_SYS_SESSION_EXPIRED' in error_msg or 'TOKEN_EXOIRED' in error_msg:
+                    logger.warning(f"Session 过期: {ret_value}")
+                    if 'Set-Cookie' in response.headers:
+                        logger.debug("检测到Set-Cookie，更新cookie")
+                        self.clear_duplicate_cookies()
+                    # 跳到重新登录逻辑
+                    return self.get_token(device_id, retry_count=2, _round=_round)
+
+                logger.warning(f"Token API调用失败: {ret_value}")
+                if 'Set-Cookie' in response.headers:
+                    logger.debug("检测到Set-Cookie，更新cookie")
+                    self.clear_duplicate_cookies()
+                time.sleep(2)
+                return self.get_token(device_id, retry_count + 1, _round=_round)
             else:
                 logger.error(f"Token API返回格式异常: {res_json}")
-                return self.get_token(device_id, retry_count + 1)
-                
+                time.sleep(2)
+                return self.get_token(device_id, retry_count + 1, _round=_round)
+
         except Exception as e:
             logger.error(f"Token API请求异常: {str(e)}")
-            time.sleep(0.5)
-            return self.get_token(device_id, retry_count + 1)
+            time.sleep(2)
+            return self.get_token(device_id, retry_count + 1, _round=_round)
 
     def get_item_info(self, item_id: str, retry_count: int = 0) -> dict:
         """获取商品信息"""

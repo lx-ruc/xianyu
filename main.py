@@ -3,6 +3,7 @@ import json
 import asyncio
 import time
 import os
+import ssl
 import websockets
 from loguru import logger
 from dotenv import load_dotenv, set_key
@@ -28,6 +29,7 @@ class XianyuLive:
         self.myid = self.cookies['unb']
         self.device_id = generate_device_id(self.myid)
         self.context_manager = ChatContextManager()
+        self.reply_bot = XianyuReplyBot()
         
         # 心跳相关配置
         self.heartbeat_interval = int(os.getenv("HEARTBEAT_INTERVAL", "15"))  # 心跳间隔，默认15秒
@@ -303,7 +305,7 @@ class XianyuLive:
         if not image_id:
             return
 
-        image_info = bot.image_config.get(image_id)
+        image_info = self.reply_bot.image_config.get(image_id)
         if not image_info:
             logger.warning(f"未找到图片配置: {image_id}")
             return
@@ -318,13 +320,13 @@ class XianyuLive:
             await asyncio.sleep(random.uniform(3.0, 5.0))
 
             # 检查缓存
-            if image_id in bot._image_cache:
-                upload_result = bot._image_cache[image_id]
+            if image_id in self.reply_bot._image_cache:
+                upload_result = self.reply_bot._image_cache[image_id]
                 logger.info(f"使用缓存的图片: {image_id}")
             else:
                 # 上传图片
                 upload_result = self.xianyu.upload_media(file_path)
-                bot._image_cache[image_id] = upload_result
+                self.reply_bot._image_cache[image_id] = upload_result
 
             await self.send_image_msg(ws, cid, toid, upload_result)
         except Exception as e:
@@ -703,7 +705,7 @@ class XianyuLive:
             # 获取完整的对话上下文
             context = self.context_manager.get_context_by_chat(chat_id)
             # 生成回复
-            reply_result = bot.generate_reply(
+            reply_result = self.reply_bot.generate_reply(
                 send_message,
                 item_description,
                 context=context
@@ -721,7 +723,7 @@ class XianyuLive:
             self.context_manager.add_message_by_chat(chat_id, send_user_id, item_id, "user", send_message)
 
             # 检查是否为价格意图，如果是则增加议价次数
-            if bot.last_intent == "price":
+            if self.reply_bot.last_intent == "price":
                 self.context_manager.increment_bargain_count_by_chat(chat_id)
                 bargain_count = self.context_manager.get_bargain_count_by_chat(chat_id)
                 logger.info(f"用户 {send_user_name} 对商品 {item_id} 的议价次数: {bargain_count}")
@@ -938,7 +940,10 @@ class XianyuLive:
                     "Accept-Language": "zh-CN,zh;q=0.9",
                 }
 
-                async with websockets.connect(self.base_url, extra_headers=headers) as websocket:
+                ssl_context = ssl.create_default_context()
+                ssl_context.check_hostname = False
+                ssl_context.verify_mode = ssl.CERT_NONE
+                async with websockets.connect(self.base_url, extra_headers=headers, ssl=ssl_context) as websocket:
                     self.ws = websocket
                     await self.init(websocket)
                     
@@ -963,10 +968,13 @@ class XianyuLive:
                                 break
                                 
                             message_data = json.loads(message)
-                            
+
                             # 处理心跳响应
                             if await self.handle_heartbeat_response(message_data):
                                 continue
+
+                            # 非心跳消息，打印关键字段便于调试
+                            logger.debug(f"收到非心跳消息, lwp={message_data.get('lwp','?')}, keys={list(message_data.keys())}")
                             
                             # 发送通用ACK响应
                             if "headers" in message_data and "mid" in message_data["headers"]:
