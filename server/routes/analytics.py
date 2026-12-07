@@ -15,7 +15,7 @@ router = APIRouter()
 @router.get("/analytics/trend")
 async def get_trend(
     bridge: BridgeDep,
-    _user: UserDep,
+    user: UserDep,
     item_id: str | None = Query(None),
     hours: int = Query(168, ge=1),
 ):
@@ -30,7 +30,7 @@ async def get_trend(
 
 
 @router.get("/analytics/item-health")
-async def get_item_health(bridge: BridgeDep, _user: UserDep):
+async def get_item_health(bridge: BridgeDep, user: UserDep):
     """Assess health of each item based on daily browse rate."""
     data_path = Path("data/my_items_current.json")
     if not data_path.exists():
@@ -66,7 +66,7 @@ async def get_item_health(bridge: BridgeDep, _user: UserDep):
 
 @router.get("/analytics/competitors")
 async def get_competitors(
-    _user: UserDep,
+    user: UserDep,
     keyword: str | None = Query(None),
 ):
     """Get competitor data from locally stored JSON files."""
@@ -97,7 +97,7 @@ async def get_competitors(
 
 
 @router.get("/analytics/ranking")
-async def get_ranking(bridge: BridgeDep, _user: UserDep):
+async def get_ranking(bridge: BridgeDep, user: UserDep):
     """Get search ranking for seller's items."""
     data_dir = Path("data")
     my_items_path = data_dir / "my_items_current.json"

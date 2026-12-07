@@ -15,7 +15,7 @@ router = APIRouter()
 @router.get("/conversations")
 async def list_conversations(
     bridge: BridgeDep,
-    _user: UserDep,
+    user: UserDep,
     item_id: str | None = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
@@ -97,7 +97,7 @@ async def list_conversations(
 
 
 @router.get("/conversations/{chat_id}")
-async def get_conversation(chat_id: str, bridge: BridgeDep, _user: UserDep):
+async def get_conversation(chat_id: str, bridge: BridgeDep, user: UserDep):
     """Get conversation detail with full message history."""
     bot = bridge.bot
     if bot is None:
@@ -140,7 +140,7 @@ class ReplyBody(BaseModel):
 
 
 @router.post("/conversations/{chat_id}/reply")
-async def manual_reply(chat_id: str, body: ReplyBody, bridge: BridgeDep, _user: UserDep):
+async def manual_reply(chat_id: str, body: ReplyBody, bridge: BridgeDep, user: UserDep):
     """Send a manual reply in a conversation."""
     bot = bridge.bot
     if bot is None or bot.ws is None:
@@ -173,7 +173,7 @@ class ToggleModeBody(BaseModel):
 
 
 @router.post("/conversations/{chat_id}/toggle-mode")
-async def toggle_mode(chat_id: str, body: ToggleModeBody, bridge: BridgeDep, _user: UserDep):
+async def toggle_mode(chat_id: str, body: ToggleModeBody, bridge: BridgeDep, user: UserDep):
     """Toggle conversation between auto and manual mode."""
     bot = bridge.bot
     if bot is None:

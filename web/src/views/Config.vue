@@ -1,5 +1,52 @@
 <template>
   <div>
+    <!-- Cookie Management -->
+    <el-card class="section-card">
+      <template #header>
+        <div class="card-header">
+          <span class="card-title">Cookie 管理</span>
+          <el-button
+            size="small"
+            @click="checkCookie"
+            :loading="cookieChecking"
+          >
+            检查状态
+          </el-button>
+        </div>
+      </template>
+
+      <div class="cookie-status" v-if="cookieStatus !== null">
+        <el-tag :type="cookieStatus.valid ? 'success' : 'danger'" size="large" effect="dark">
+          {{ cookieStatus.valid ? 'Cookie 有效' : 'Cookie 无效' }}
+        </el-tag>
+        <span class="cookie-reason" v-if="cookieStatus.reason">{{ cookieStatus.reason }}</span>
+      </div>
+
+      <el-form class="cookie-form">
+        <el-form-item label="Cookie 字符串">
+          <el-input
+            v-model="cookieInput"
+            type="textarea"
+            :rows="4"
+            placeholder="从浏览器复制完整的 Cookie 字符串粘贴到此处"
+          />
+        </el-form-item>
+        <el-form-item>
+          <el-button
+            type="primary"
+            @click="updateCookie"
+            :loading="cookieUpdating"
+            :disabled="!cookieInput.trim()"
+          >
+            更新 Cookie
+          </el-button>
+          <span class="cookie-hint">
+            在浏览器登录闲鱼 → F12 开发者工具 → Network → 任意请求 → 复制 Cookie 请求头的值
+          </span>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
     <!-- Prompt Management -->
     <el-card class="section-card">
       <template #header>
@@ -78,6 +125,52 @@ const saving = ref(false)
 const savingConfig = ref(false)
 const sysConfig = reactive<Record<string, any>>({})
 
+// Cookie management
+const cookieInput = ref('')
+const cookieStatus = ref<{ valid: boolean; reason: string } | null>(null)
+const cookieChecking = ref(false)
+const cookieUpdating = ref(false)
+
+async function checkCookie() {
+  cookieChecking.value = true
+  try {
+    const { data } = await api.get('/cookie/status')
+    cookieStatus.value = data
+    if (!data.valid) {
+      ElMessage.warning(data.reason || 'Cookie 无效')
+    } else {
+      ElMessage.success('Cookie 有效')
+    }
+  } catch {
+    ElMessage.error('检查失败')
+  } finally {
+    cookieChecking.value = false
+  }
+}
+
+async function updateCookie() {
+  if (!cookieInput.value.trim()) return
+  cookieUpdating.value = true
+  try {
+    const { data } = await api.put('/cookie/update', { cookies_str: cookieInput.value.trim() })
+    if (data.error) {
+      ElMessage.error(data.error)
+    } else {
+      cookieStatus.value = { valid: data.valid, reason: data.message || '' }
+      if (data.valid) {
+        ElMessage.success('Cookie 更新成功')
+        cookieInput.value = ''
+      } else {
+        ElMessage.warning(data.message || 'Cookie 已保存但无效')
+      }
+    }
+  } catch {
+    ElMessage.error('更新失败')
+  } finally {
+    cookieUpdating.value = false
+  }
+}
+
 async function fetchPrompts() {
   const { data } = await api.get('/config/prompts')
   prompts.value = data
@@ -154,6 +247,28 @@ onMounted(() => { fetchPrompts(); fetchConfig() })
 
 .config-form {
   max-width: 640px;
+}
+
+.cookie-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.cookie-reason {
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+
+.cookie-form {
+  max-width: 800px;
+}
+
+.cookie-hint {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  margin-left: var(--space-3);
 }
 
 .config-form :deep(.el-form-item__label) {

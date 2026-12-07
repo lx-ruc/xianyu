@@ -81,11 +81,6 @@
             <span class="status-label">运行中</span>
           </div>
           <el-divider direction="vertical" />
-          <span class="header-username">{{ auth.username }}</span>
-          <el-button text class="logout-btn" @click="handleLogout">
-            <el-icon :size="16"><SwitchButton /></el-icon>
-            <span>退出</span>
-          </el-button>
         </div>
       </el-header>
       <el-main class="app-main">
@@ -97,14 +92,11 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { useAuthStore } from '../stores/auth'
 import api from '../api'
 
 const route = useRoute()
-const router = useRouter()
-const auth = useAuthStore()
 const botOnline = ref(false)
 const collapsed = ref(false)
 const botToggling = ref(false)
@@ -130,11 +122,6 @@ async function checkStatus() {
   } catch {
     botOnline.value = false
   }
-}
-
-function handleLogout() {
-  auth.logout()
-  router.push('/login')
 }
 
 async function toggleBot() {

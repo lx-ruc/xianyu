@@ -3,6 +3,7 @@ import json
 import asyncio
 import time
 import os
+import ssl
 import websockets
 from loguru import logger
 from dotenv import load_dotenv, set_key
@@ -61,6 +62,9 @@ class XianyuLive:
         # 模拟人工输入配置
         self.simulate_human_typing = os.getenv("SIMULATE_HUMAN_TYPING", "False").lower() == "true"
 
+        # 自动发货配置
+        self.auto_delivery = os.getenv("AUTO_DELIVERY", "false").lower() == "true"
+
         # 指令解析器和管理员配置
         self.command_parser = CommandParser()
         admin_ids_str = os.getenv("ADMIN_USER_IDS", "")
@@ -74,8 +78,11 @@ class XianyuLive:
         try:
             logger.info("开始刷新token...")
             
-            # 获取新token（如果Cookie失效，get_token会直接退出程序）
+            # 获取新token（如果Cookie失效/风控，get_token返回None）
             token_result = self.xianyu.get_token(self.device_id)
+            if token_result is None:
+                logger.error("获取token失败（可能触发风控或Cookie失效）")
+                return None
             if 'data' in token_result and 'accessToken' in token_result['data']:
                 new_token = token_result['data']['accessToken']
                 self.current_token = new_token
@@ -333,6 +340,105 @@ class XianyuLive:
             await self.send_image_msg(ws, cid, toid, upload_result)
         except Exception as e:
             logger.error(f"发送图片 {image_id} 失败: {e}")
+
+    async def auto_deliver(self, message: dict, buyer_user_id: str, ws):
+        """自动虚拟发货处理
+
+        Args:
+            message: WebSocket 订单消息字典
+            buyer_user_id: 买家用户ID
+            ws: WebSocket连接
+        """
+        logger.info(f"开始自动发货流程，买家: {buyer_user_id}")
+
+        biz_order_id = None
+
+        # 1. 尝试从消息中直接提取 biz_order_id
+        # 常见位置: message['4'], message['2'], message['3'] 内嵌字段
+        for key in ('4', '2', 'bizOrderId', 'biz_order_id'):
+            val = message.get(key)
+            if val:
+                # 如果是纯数字字符串或数字
+                if isinstance(val, (int, float)):
+                    biz_order_id = str(int(val))
+                    logger.info(f"从 message['{key}'] 提取到订单号: {biz_order_id}")
+                    break
+                elif isinstance(val, str) and val.strip().isdigit():
+                    biz_order_id = val.strip()
+                    logger.info(f"从 message['{key}'] 提取到订单号: {biz_order_id}")
+                    break
+                elif isinstance(val, dict):
+                    # 递归搜索字典中的 bizOrderId 字段
+                    for sub_key in ('bizOrderId', 'biz_order_id', 'orderId', 'tradeId'):
+                        sub_val = val.get(sub_key)
+                        if sub_val:
+                            biz_order_id = str(int(sub_val)) if isinstance(sub_val, (int, float)) else str(sub_val)
+                            logger.info(f"从 message['{key}']['{sub_key}'] 提取到订单号: {biz_order_id}")
+                            break
+                    if biz_order_id:
+                        break
+
+        # 2. 如果消息中没有，回退到已卖出订单列表 API
+        if not biz_order_id:
+            logger.info("消息中未找到订单号，尝试通过已卖出订单列表查找...")
+            try:
+                sold_result = self.xianyu.get_sold_orders()
+                if sold_result and 'data' in sold_result:
+                    # 根据买家ID匹配最近的订单
+                    orders_data = sold_result['data']
+                    # 尝试不同的数据结构
+                    order_list = None
+                    if isinstance(orders_data, dict):
+                        order_list = orders_data.get('orderList') or orders_data.get('list') or orders_data.get('orders')
+                    elif isinstance(orders_data, list):
+                        order_list = orders_data
+
+                    if order_list and isinstance(order_list, list):
+                        for order in order_list:
+                            order_buyer_id = str(order.get('buyerUserId', order.get('buyerUserid', '')))
+                            if order_buyer_id == buyer_user_id:
+                                biz_order_id = str(order.get('bizOrderId', order.get('orderId', '')))
+                                if biz_order_id:
+                                    logger.info(f"从已卖出订单列表匹配到订单号: {biz_order_id}")
+                                    break
+
+                    if not biz_order_id:
+                        logger.warning(f"已卖出订单列表中也未找到买家 {buyer_user_id} 的订单")
+                        logger.info(f"订单列表返回数据: {json.dumps(orders_data, ensure_ascii=False)[:500]}")
+                else:
+                    logger.warning(f"获取已卖出订单列表失败: {sold_result}")
+            except Exception as e:
+                logger.error(f"查询已卖出订单异常: {e}")
+
+        # 3. 执行发货
+        if not biz_order_id:
+            logger.error(f"自动发货失败: 无法获取订单号, 买家: {buyer_user_id}")
+            return
+
+        try:
+            result = self.xianyu.dummy_send_order(biz_order_id)
+            logger.info(f"发货API返回: {json.dumps(result, ensure_ascii=False)}")
+
+            # 判断发货是否成功
+            ret = result.get('ret', [])
+            data = result.get('data')
+            success = any('SUCCESS' in r for r in ret) and data is True
+
+            if success:
+                logger.info(f"自动发货成功: biz_order_id={biz_order_id}, 买家: {buyer_user_id}")
+                # 向买家发送自动回复
+                try:
+                    chat_id = message.get('1', {}).get('2', '').split('@')[0] if isinstance(message.get('1'), dict) else ''
+                    if chat_id:
+                        await self.send_msg(ws, chat_id, buyer_user_id, "已为您自动发货，请注意查收~")
+                        logger.info(f"已向买家 {buyer_user_id} 发送发货通知")
+                except Exception as e:
+                    logger.warning(f"发送发货通知失败: {e}")
+            else:
+                logger.error(f"自动发货失败: biz_order_id={biz_order_id}, 返回: {result}")
+
+        except Exception as e:
+            logger.error(f"自动发货异常: biz_order_id={biz_order_id}, 错误: {e}")
 
     async def init(self, ws):
         # 如果没有token或者token过期，获取新token
@@ -605,7 +711,14 @@ class XianyuLive:
                 elif message['3']['redReminder'] == '等待卖家发货':
                     user_id = message['1'].split('@')[0]
                     user_url = f'https://www.goofish.com/personal?userId={user_id}'
-                    logger.info(f'交易成功 {user_url} 等待卖家发货')
+
+                    # 打印完整消息，发现 biz_order_id 等隐藏字段
+                    logger.info(f'订单消息完整内容: {json.dumps(message, ensure_ascii=False)}')
+
+                    if self.auto_delivery:
+                        await self.auto_deliver(message, user_id, websocket)
+                    else:
+                        logger.info(f'交易成功 {user_url} 等待卖家发货')
                     return
 
             except:
@@ -973,7 +1086,10 @@ class XianyuLive:
                     "Accept-Language": "zh-CN,zh;q=0.9",
                 }
 
-                async with websockets.connect(self.base_url, extra_headers=headers) as websocket:
+                ssl_context = ssl.create_default_context()
+                ssl_context.check_hostname = False
+                ssl_context.verify_mode = ssl.CERT_NONE
+                async with websockets.connect(self.base_url, extra_headers=headers, ssl=ssl_context) as websocket:
                     self.ws = websocket
                     await self.init(websocket)
                     

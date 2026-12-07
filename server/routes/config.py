@@ -38,7 +38,7 @@ class SystemConfigUpdate(BaseModel):
 
 
 @router.get("/prompts")
-async def list_prompts(_user: UserDep):
+async def list_prompts(user: UserDep):
     """List all agent prompts."""
     prompts = []
     for name in PROMPT_NAMES:
@@ -64,7 +64,7 @@ async def list_prompts(_user: UserDep):
 
 
 @router.get("/prompts/{name}")
-async def get_prompt(name: str, _user: UserDep):
+async def get_prompt(name: str, user: UserDep):
     """Get a single prompt by name."""
     if name not in PROMPT_NAMES:
         raise HTTPException(status_code=404, detail="提示词不存在")
@@ -89,7 +89,7 @@ async def get_prompt(name: str, _user: UserDep):
 
 
 @router.put("/prompts/{name}")
-async def update_prompt(name: str, body: PromptUpdate, bridge: BridgeDep, _user: UserDep):
+async def update_prompt(name: str, body: PromptUpdate, bridge: BridgeDep, user: UserDep):
     """Update a prompt and hot-reload it."""
     if name not in PROMPT_NAMES:
         raise HTTPException(status_code=404, detail="提示词不存在")
@@ -115,7 +115,7 @@ async def update_prompt(name: str, body: PromptUpdate, bridge: BridgeDep, _user:
 
 
 @router.get("/system")
-async def get_system_config(_user: UserDep):
+async def get_system_config(user: UserDep):
     """Get non-sensitive system configuration."""
     return {
         "heartbeat_interval": int(os.getenv("HEARTBEAT_INTERVAL", "15")),
@@ -131,7 +131,7 @@ async def get_system_config(_user: UserDep):
 
 
 @router.put("/system")
-async def update_system_config(body: SystemConfigUpdate, _user: UserDep):
+async def update_system_config(body: SystemConfigUpdate, user: UserDep):
     """Update system configuration in .env file."""
     from dotenv import set_key
 

@@ -234,17 +234,19 @@ class XianyuApis:
             time.sleep(0.5)
             return self.hasLogin(retry_count + 1)
 
-    def get_token(self, device_id, retry_count=0):
+    def get_token(self, device_id, retry_count=0, _login_retry=0):
         if retry_count >= 2:  # 最多重试3次
+            if _login_retry >= 1:  # 避免无限递归：最多重新登录1次
+                logger.error("获取token失败且重新登录也失败，Cookie可能已失效")
+                return None
             logger.warning("获取token失败，尝试重新登陆")
             # 尝试通过hasLogin重新登录
             if self.hasLogin():
                 logger.info("重新登录成功，重新尝试获取token")
-                return self.get_token(device_id, 0)  # 重置重试次数
+                return self.get_token(device_id, 0, _login_retry + 1)
             else:
                 logger.error("重新登录失败，Cookie已失效")
-                logger.error("🔴 程序即将退出，请更新.env文件中的COOKIES_STR后重新启动")
-                sys.exit(1)  # 直接退出程序
+                return None
 
         params = {
             'jsv': '2.7.2',
@@ -300,37 +302,8 @@ class XianyuApis:
                     error_msg = str(ret_value)
                     if 'RGV587_ERROR' in error_msg or '被挤爆啦' in error_msg:
                         logger.error(f"❌ 触发风控: {ret_value}")
-                        logger.error("🔴 系统目前无法自动解决，请进入闲鱼网页版-点击消息-过滑块-复制最新的Cookie")
-                        
-                        # 获取用户输入的新Cookie
-                        print("\n" + "="*50)
-                        new_cookie_str = input("请输入新的Cookie字符串 (复制浏览器中的完整cookie，直接回车则退出程序): ").strip()
-                        print("="*50 + "\n")
-                        
-                        if new_cookie_str:
-                            try:
-                                # 解析cookie字符串并更新session
-                                from http.cookies import SimpleCookie
-                                cookie = SimpleCookie()
-                                cookie.load(new_cookie_str)
-                                
-                                # 清空旧cookie并设置新cookie
-                                self.session.cookies.clear()
-                                for key, morsel in cookie.items():
-                                    self.session.cookies.set(key, morsel.value, domain='.goofish.com')
-                                
-                                logger.success("✅ Cookie已更新，正在尝试重连...")
-                                # 同步更新到.env文件
-                                self.update_env_cookies()
-                                
-                                # 立即重试
-                                return self.get_token(device_id, 0)
-                            except Exception as e:
-                                logger.error(f"Cookie解析失败: {e}")
-                                sys.exit(1)
-                        else:
-                            logger.info("用户取消输入，程序退出")
-                            sys.exit(1)
+                        logger.error("🔴 请进入闲鱼网页版-点击消息-过滑块-复制最新的Cookie")
+                        return None
 
                     logger.warning(f"Token API调用失败，错误信息: {ret_value}")
                     # 处理响应中的Set-Cookie
@@ -355,6 +328,27 @@ class XianyuApis:
         """获取商品信息"""
         data_val = json.dumps({"itemId": item_id})
         return self._call_mtop_api("mtop.taobao.idle.pc.detail", "1.0", data_val, retry_count=retry_count, max_retries=3)
+
+    # ========== 订单与发货 API ==========
+
+    def dummy_send_order(self, biz_order_id: str) -> dict:
+        """虚拟商品无需物流发货
+
+        Args:
+            biz_order_id: 订单号
+        """
+        data_val = json.dumps({"bizOrderId": int(biz_order_id)})
+        return self._call_mtop_api("mtop.alibaba.idle.order.dummy.send", "1.0", data_val)
+
+    def get_sold_orders(self, page_number: int = 1, page_size: int = 20) -> dict:
+        """获取已卖出订单列表（备用方案，用于匹配订单号）
+
+        Args:
+            page_number: 页码，从1开始
+            page_size: 每页数量
+        """
+        data_val = json.dumps({"pageNumber": page_number, "pageSize": page_size})
+        return self._call_mtop_api("mtop.taobao.idle.order.sold.list", "1.0", data_val)
 
     # ========== 商品管理 API ==========
 
